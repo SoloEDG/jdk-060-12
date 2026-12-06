@@ -1,16 +1,20 @@
 import { chapters, readProof, type Reading } from '../features/clues';
 import { sorts } from '../features/inventory';
 import { editPlate, emptyPlate } from '../features/layout';
-import { pullImpression } from '../features/press';
+import {
+  cleanRoller, freshInkState, inkPass, pullImpression,
+  type InkState, type PassTrace,
+} from '../features/press';
 import { addMilestone, canEnter, initialChapter, readArchive } from '../features/progress';
 import type { PlateCommand, PressCommand } from '../shared/commands';
-import type { Impression, Ink, Milestone, Plate } from '../shared/document';
+import type { Impression, Milestone, Plate } from '../shared/document';
 
 export type Session = {
   chapter: number;
   plate: Plate;
   pressure: number;
-  ink: Ink;
+  inkState: InkState;
+  trace: PassTrace | null;
   sheet: Impression | null;
   milestones: readonly Milestone[];
   stale: boolean;
@@ -30,7 +34,11 @@ export function startSession(): Session {
     plate = editPlate(plate, { type: 'place', sortId: 'sort-2', slot: 0 }, sorts);
     plate = editPlate(plate, { type: 'place', sortId: 'sort-3', slot: 1 }, sorts);
   }
-  return { chapter, plate, pressure: 62, ink: 'carbon', sheet: null, milestones, stale: false, result: null };
+  return {
+    chapter, plate, pressure: 62,
+    inkState: freshInkState(), trace: null, sheet: null,
+    milestones, stale: false, result: null,
+  };
 }
 
 export function routeAction(state: Session, action: Action): Session {
@@ -44,11 +52,26 @@ export function routeAction(state: Session, action: Action): Session {
   }
   const command = action.command;
   if (command.type === 'pressure') return { ...state, pressure: command.value, stale: Boolean(state.sheet), result: null };
-  if (command.type === 'ink') return command.ink === state.ink ? state
-    : { ...state, ink: command.ink, stale: Boolean(state.sheet), result: null };
+  if (command.type === 'pass') {
+    const plan = command.pass;
+    if (plan.from < 0 || plan.to >= state.plate.length || plan.from > plan.to) return state;
+    const { next, trace } = inkPass(state.inkState, state.plate, plan);
+    return { ...state, inkState: next, trace, stale: Boolean(state.sheet), result: null };
+  }
+  if (command.type === 'clean') {
+    return { ...state, inkState: cleanRoller(state.inkState), stale: Boolean(state.sheet), result: null };
+  }
   if (command.type === 'print') {
     if (!state.plate.some(Boolean)) return state;
-    return { ...state, sheet: pullImpression(state.plate, sorts, state.pressure, state.ink), stale: false, result: null };
+    const { sheet, films, pressed } = pullImpression(state.plate, sorts, state.inkState.films, state.pressure);
+    const ledger = {
+      ...state.inkState.ledger,
+      pressed: {
+        carbon: state.inkState.ledger.pressed.carbon + pressed.carbon,
+        cinnabar: state.inkState.ledger.pressed.cinnabar + pressed.cinnabar,
+      },
+    };
+    return { ...state, sheet, inkState: { ...state.inkState, films, ledger }, stale: false, result: null };
   }
   if (!state.sheet || state.stale) return state;
   const chapter = chapters[state.chapter];

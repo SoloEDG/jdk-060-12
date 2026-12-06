@@ -1,5 +1,6 @@
 node_modules/
 dist/
+.inkcheck/
 .DS_Store
 
 # PINRU annotation baseline
